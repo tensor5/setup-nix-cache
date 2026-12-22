@@ -1,0 +1,21 @@
+{
+  "name": "setup-nix-cache",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build --outdir dist --target=node src/main.ts src/post.ts src/daemon.ts",
+    "format": "bun fmt",
+    "postinstall": "bun2nix -o bun.nix && alejandra -q bun.nix",
+    "test": "bun test",
+    "typecheck": "bun check"
+  },
+  "dependencies": {
+    "@actions/core": "3.0.1",
+    "p-queue": "10.0.0"
+  },
+  "devDependencies": {
+    "@types/bun": "1.5.0",
+    "@types/node": "26.6.12"
+  }
+}

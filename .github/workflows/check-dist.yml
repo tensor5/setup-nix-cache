@@ -1,0 +1,36 @@
+name: Check dist
+
+on:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  check-dist:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+
+      - name: Build dist/
+        id: build
+        run: |
+          set -eu
+          path="$(nix build --no-link --print-out-paths)"
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+
+      - name: Compare with the committed dist/
+        env:
+          BUILT_DIST: ${{ steps.build.outputs.path }}
+        run: |
+          set -eu
+          if ! diff -r --brief dist "$BUILT_DIST"; then
+            echo "::error::dist/ is out of date: run 'bun run build' in the dev shell and commit the result"
+            exit 1
+          fi
+          echo "dist/ is up to date"

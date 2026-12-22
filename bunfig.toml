@@ -1,0 +1,3 @@
+[fmt]
+ignorePatterns = ["/LICENSE.md", "/dist"]
+proseWrap = "always"

@@ -1,0 +1,185 @@
+# End-to-end test for setup-nix-cache.
+#
+# The job mirrors the README usage example as closely as possible; only the
+# steps after the build are test-specific:
+#   1. register the action (setup step installs the post-build hook and
+#      starts the detached upload daemon)
+#   2. build one tiny derivation (the hook enqueues its output path)
+#   3. confirm the signed path is readable from the S3 cache and is
+#      substituted back from it
+#
+# Can run in two ways:
+#   - locally: tests/e2e/run.sh runs this job with nektos/act against a local
+#     RustFS S3 server (no AWS account needed) and a throwaway signing key
+#   - on GitHub: workflow_dispatch, with the secrets below
+# Nix is installed by a preceding step in both cases; this action never
+# installs Nix. The job runs once per supported installer (matrix):
+#   - cachix: cachix/install-nix-action, the one the README recommends
+#   - determinate: DeterminateSystems/nix-installer-action (Determinate Nix,
+#     multi-user with systemd on GitHub runners)
+#   - nix-quick-install: nixbuild/nix-quick-install-action (single-user,
+#     store owned by the runner user, config in ~/.config/nix/nix.conf)
+#
+# Secrets: NIX_CACHE_SECRET_KEY (from `nix key generate-secret`), S3_BUCKET,
+# AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY; optional AWS_SESSION_TOKEN,
+# S3_ENDPOINT, S3_REGION.
+
+name: E2E
+
+on:
+  workflow_dispatch:
+    inputs:
+      s3-bucket:
+        description:
+          S3 bucket for the test cache (overrides the S3_BUCKET secret)
+        required: false
+      s3-endpoint:
+        description:
+          S3-compatible endpoint URL, omit for native AWS (overrides the
+          S3_ENDPOINT secret)
+        required: false
+      s3-region:
+        description:
+          AWS region (overrides the S3_REGION secret, default us-east-1)
+        required: false
+
+env:
+  S3_BUCKET: ${{ github.event.inputs.s3-bucket || secrets.S3_BUCKET }}
+  S3_ENDPOINT: ${{ github.event.inputs.s3-endpoint || secrets.S3_ENDPOINT }}
+  S3_REGION:
+    ${{ github.event.inputs.s3-region || secrets.S3_REGION || 'us-east-1' }}
+
+jobs:
+  e2e:
+    name: e2e (${{ matrix.installer }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        installer: [cachix, determinate, nix-quick-install]
+    # Stand-in for aws-actions/configure-aws-credentials (README), which
+    # needs OIDC and real AWS STS: it exports the same variables, which the
+    # action reads when its s3-access-key-id, s3-secret-access-key and
+    # s3-session-token inputs are omitted.
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Only relevant for GitHub runs; local runs get all values from
+      # tests/e2e/run.sh and tests/e2e/process-compose.yaml.
+      - name: Check required configuration
+        env:
+          NIX_CACHE_SECRET_KEY: ${{ secrets.NIX_CACHE_SECRET_KEY }}
+        run: |
+          set -eu
+          for var in NIX_CACHE_SECRET_KEY S3_BUCKET AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::required variable $var is not set (secrets or workflow_dispatch inputs)"
+              exit 1
+            fi
+          done
+
+      # Exactly one installer runs per matrix entry; all of them also handle
+      # act's root container without systemd.
+      #
+      # The installer the README recommends (single-user, no nixbld group,
+      # under act).
+      - name: Install Nix (cachix/install-nix-action)
+        if: matrix.installer == 'cachix'
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+
+      # Installs Determinate Nix and trusts the runner user by default. Under
+      # act it detects $ACT and installs without an init system (no daemon).
+      - name: Install Nix (DeterminateSystems/nix-installer-action)
+        if: matrix.installer == 'determinate'
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      # Single-user install that enables nix-command in the user's
+      # ~/.config/nix/nix.conf: the action must keep that file in
+      # NIX_USER_CONF_FILES. nix_conf keeps the action's default and empties
+      # build-users-group: act runs the job as root, where Nix defaults it to
+      # nixbld, a group the container lacks (no-op for the GitHub runner
+      # user).
+      - name: Install Nix (nixbuild/nix-quick-install-action)
+        if: matrix.installer == 'nix-quick-install'
+        uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
+        with:
+          nix_conf: |
+            max-jobs = auto
+            build-users-group =
+
+      # From here on, Nix substitutes from the bucket and uploads every path
+      # it builds. s3-endpoint is only set for S3-compatible storage.
+      - name: Setup Nix S3 cache (this action)
+        uses: ./
+        with:
+          bucket: ${{ env.S3_BUCKET }}
+          region: ${{ env.S3_REGION }}
+          s3-endpoint: ${{ env.S3_ENDPOINT }}
+          private-key: ${{ secrets.NIX_CACHE_SECRET_KEY }}
+
+      # Trivial derivation (no nixpkgs needed) so the test stays fast. The
+      # nonce makes it new on every run, so it cannot be substituted from a
+      # persistent bucket: it must be built, which fires the post-build hook.
+      - name: Build a tiny derivation
+        run: |
+          set -eux
+          E2E_NONCE="$(date +%s%N)"
+          export E2E_NONCE
+          # shellcheck disable=SC2016  # Nix expr: single quotes are intentional
+          out="$(nix build --impure --no-link --print-out-paths --expr '
+            derivation {
+              name = "tiny-e2e";
+              system = builtins.currentSystem;
+              builder = "/bin/sh";
+              args = [ "-c" "echo ${builtins.getEnv "E2E_NONCE"} > $out" ];
+            }')"
+          echo "BUILT_PATH=$out" >> "$GITHUB_ENV"
+
+      # Test-specific from here on.
+      #
+      # Uploads are asynchronous, and the action's post step (which drains
+      # the queue) only runs after all job steps have completed, so poll
+      # here instead. nix store verify downloads the NAR from the cache,
+      # checks its hash and requires a signature by the public key derived
+      # from NIX_CACHE_SECRET_KEY. The cache URL uses the endpoint parameter
+      # for S3-compatible storage, the region parameter for native AWS.
+      - name: Verify signed upload to the cache
+        env:
+          NIX_CACHE_SECRET_KEY: ${{ secrets.NIX_CACHE_SECRET_KEY }}
+        run: |
+          set -eu
+          public_key="$(printf '%s\n' "$NIX_CACHE_SECRET_KEY" | nix key convert-secret-to-public)"
+          if [ -n "${S3_ENDPOINT:-}" ]; then
+            cache_url="s3://${S3_BUCKET}/store?endpoint=${S3_ENDPOINT}"
+          else
+            cache_url="s3://${S3_BUCKET}/store?region=${S3_REGION}"
+          fi
+          for _ in $(seq 1 60); do
+            if nix store verify --store "$cache_url" \
+              --trusted-public-keys "$public_key" "$BUILT_PATH"; then
+              echo "Cache verified: $BUILT_PATH is readable and signature-checked via the S3 cache"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::$BUILT_PATH was not found in the cache after 300s"
+          tail -n 50 "$RUNNER_TEMP/setup-nix-cache"/*/daemon.log || true
+          exit 1
+
+      # Read path: drop the local copy and realise the path again. An output
+      # path can only be substituted, so it must come from the S3 cache that
+      # the action registered as a substituter. --ignore-liveness: BUILT_PATH
+      # in this step's environment makes the path a runtime GC root. Nix
+      # cached "not found" for the path before the upload: skip that entry.
+      - name: Verify substitution from the cache
+        run: |
+          set -eux
+          nix store delete --ignore-liveness "$BUILT_PATH"
+          nix-store --realise --option narinfo-cache-negative-ttl 0 "$BUILT_PATH"
+          echo "Cache verified: $BUILT_PATH was substituted from the S3 cache"
