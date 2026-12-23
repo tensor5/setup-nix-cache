@@ -1,0 +1,74 @@
+# Automated releases with release-please.
+#
+# On every push to main, release-please opens (or updates) a release PR that
+# bumps the version in package.json and .release-please-manifest.json and
+# updates CHANGELOG.md from the Conventional Commits merged since the last
+# release. Merging that PR creates the vX.Y.Z tag and the GitHub release; this
+# workflow then moves the floating major and minor tags (vX, vX.Y) to the
+# release commit, so users pinned to e.g. `@v1` or `@v1.2` get the new
+# version.
+#
+# It authenticates as a GitHub App, not with GITHUB_TOKEN: events created with
+# GITHUB_TOKEN do not trigger other workflows, so Check dist would never run
+# on the release PR.
+#
+# Setup: a GitHub App installed on this repository with read & write access
+# to Contents, Issues and Pull requests; its client ID in the
+# RELEASE_APP_CLIENT_ID variable and its private key in the
+# RELEASE_APP_PRIVATE_KEY secret.
+
+name: Release Please
+
+on:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    steps:
+      - name: Create GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Run release-please
+        id: release
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Checkout the release commit
+        if: steps.release.outputs.release_created == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.release.outputs.sha }}
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Move the major and minor version tags
+        if: steps.release.outputs.release_created == 'true'
+        env:
+          MAJOR: ${{ steps.release.outputs.major }}
+          MINOR: ${{ steps.release.outputs.minor }}
+        run: |
+          set -eu
+          MAJOR_TAG="v$MAJOR"
+          MINOR_TAG="v$MAJOR.$MINOR"
+          git tag --force "$MAJOR_TAG"
+          git tag --force "$MINOR_TAG"
+          git push --force --atomic origin \
+            "refs/tags/$MAJOR_TAG" "refs/tags/$MINOR_TAG"
+          echo "$MAJOR_TAG and $MINOR_TAG now point to $(git rev-parse HEAD)"

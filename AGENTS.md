@@ -80,6 +80,16 @@ blocks the workflow.
 - `.github/workflows/check-dist.yml` — on push to `main` and pull requests:
   installs Nix, runs `nix build` and fails if the result differs from the
   committed `dist/` (`diff -r`, so new or deleted files count too).
+- `.github/workflows/release-please.yml` — on push to `main`: release-please
+  (authenticated as a GitHub App through `actions/create-github-app-token`, so
+  its PRs trigger the other workflows; client ID in the `RELEASE_APP_CLIENT_ID`
+  variable, private key in the `RELEASE_APP_PRIVATE_KEY` secret) keeps a release
+  PR open; merging it tags `vX.Y.Z`, creates the GitHub release, and the
+  workflow moves the floating tags `vX` and `vX.Y` to the release commit.
+- `release-please-config.json` + `.release-please-manifest.json` —
+  release-please configuration (`node` release type: bumps `package.json`,
+  writes `CHANGELOG.md`) and current version; never edit the manifest or
+  `CHANGELOG.md` by hand.
 - `packages.default` (flake) — the bundles built from `src/` in the Nix sandbox
   (`bun run build`), with dependencies from `bun.nix` (bun2nix hook, hoisted
   linker like a local `bun install`).
@@ -162,6 +172,9 @@ Run inside the dev shell:
 - Keep the subject line at most 50 characters; wrap the body at 72 columns.
 - PRs should describe the change, link issues, and flag input/output changes as
   breaking.
+- Commit types drive releases: `fix:` bumps the patch, `feat:` the minor, a `!`
+  or a `BREAKING CHANGE:` footer the major (only the minor before 1.0.0,
+  `bump-minor-pre-major`); force a version with a `Release-As: X.Y.Z` footer.
 
 ## Security & Configuration Tips
 
