@@ -132,6 +132,38 @@ tests/e2e/run.sh  # end-to-end test: local RustFS + act, no AWS account needed
 nix build .#checks.x86_64-linux.multi-user  # multi-user Nix VM test (KVM)
 ```
 
+## Comparison with similar actions
+
+- [lemmih/nix-s3-cache-action](https://github.com/lemmih/nix-s3-cache-action)
+  also uses a plain S3 bucket, but runs `nix copy` inside the post-build hook,
+  so Nix waits for each upload before going on with the build. It writes its
+  settings, the signing key and the AWS credentials under `/etc/nix` and
+  `~root/.aws` and restarts `nix-daemon`, and these files outlive the job (which
+  matters on self-hosted runners). It needs the public key as an input, falls
+  back to the environment one credential variable at a time, and also supports
+  macOS, read-only use (no signing key) and bucket creation.
+- [Mic92/niks3-action](https://github.com/Mic92/niks3-action) uploads in the
+  background like this action, but to a [niks3](https://github.com/Mic92/niks3)
+  server (backed by PostgreSQL) that sits in front of the bucket. The server
+  adds garbage collection, transactional uploads and OIDC authentication with no
+  secrets in the workflow, and serves the cache configuration; in exchange you
+  have to run it.
+
+This action needs only a bucket and a signing key: uploads never block the
+build, Nix settings are scoped to the job through `NIX_USER_CONF_FILES`, and the
+only system-wide change (the `nix-daemon` credentials drop-in, multi-user Nix
+only) lives under `/run` and is removed by the post step. On the other hand, it
+does no garbage collection: the cache only grows.
+
+A bucket lifecycle rule that expires old objects keeps the size in check, at a
+cost. It deletes each object by age, independently of the others, so for a while
+a path's `.narinfo` can outlive its NAR (Nix then fails to substitute it unless
+`fallback = true`), and a path can outlive its dependencies (uploaded earlier,
+so they expire first). A path already in the cache is never uploaded again, so
+its age is never refreshed, however often it is used. If you accept these
+trade-offs, apply the rule to the whole `store/` prefix; otherwise, delete the
+whole prefix from time to time and let the cache refill.
+
 ## Acknowledgements
 
 Inspired by
