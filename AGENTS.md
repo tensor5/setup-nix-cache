@@ -68,15 +68,22 @@ blocks the workflow.
   dispatcher against a fake `nix` shell script; `hook` tests execute the
   generated hook with `/bin/sh`).
 - `.github/workflows/e2e.yml` — end-to-end workflow (`workflow_dispatch`), kept
-  as close as possible to the README usage example; a matrix over the supported
-  Nix installers (`cachix/install-nix-action`,
+  as close as possible to the README usage example; two jobs, each a matrix over
+  the supported Nix installers (`cachix/install-nix-action`,
   `DeterminateSystems/nix-installer-action`,
-  `nixbuild/nix-quick-install-action`): installs Nix with one of them, registers
-  the action with the `NIX_CACHE_SECRET_KEY` secret (AWS credentials from the
-  job env, as `configure-aws-credentials` would export them), builds a tiny
-  per-run derivation, verifies with `nix store verify` that the path in the S3
-  cache is signed by the public key derived from that secret, then deletes it
-  locally and checks it is substituted back from the cache.
+  `nixbuild/nix-quick-install-action`). `produce` installs Nix, registers the
+  action with the `NIX_CACHE_SECRET_KEY` secret (AWS credentials from the job
+  env, as `configure-aws-credentials` would export them), builds a tiny per-run
+  derivation and ends, so the post step must drain the upload. `consume`
+  (`needs: produce`, fresh store) builds the same derivation with `--max-jobs 0`
+  (it can only be substituted from the cache) and checks with `nix store verify`
+  that the path in the S3 cache is signed by the public key derived from that
+  secret. The nonce is derived from the run id, attempt and installer in both
+  jobs.
+- `.github/actions/install-nix/action.yml` — local composite action that
+  installs Nix with the installer given as input (used by both E2E jobs).
+- `tests/e2e/tiny.nix` — the tiny derivation, parameterised by `E2E_NONCE`
+  (build with `--impure -f`).
 - `.github/workflows/check-dist.yml` — on push to `main` and pull requests:
   installs Nix, runs `nix build` and fails if the result differs from the
   committed `dist/` (`diff -r`, so new or deleted files count too).
@@ -100,8 +107,8 @@ blocks the workflow.
   checks upload, signature, substitution through the daemon and credential
   cleanup.
 - `tests/e2e/run.sh` + `tests/e2e/process-compose.yaml` — run the E2E workflow
-  job with `act` against a local RustFS S3 server. The script generates a
-  throwaway signing key (passed to act as the `NIX_CACHE_SECRET_KEY` secret);
+  (both jobs) with `act` against a local RustFS S3 server. The script generates
+  a throwaway signing key (passed to act as the `NIX_CACHE_SECRET_KEY` secret);
   process-compose starts RustFS, waits for its readiness probe, creates a
   throwaway bucket, runs `act` (all installers in parallel, or only those passed
   as arguments, e.g. `tests/e2e/run.sh determinate`), then stops everything and

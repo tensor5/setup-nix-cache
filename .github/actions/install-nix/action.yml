@@ -1,0 +1,38 @@
+name: Install Nix (E2E)
+description:
+  Install Nix with one of the installers supported by the E2E workflow.
+inputs:
+  installer:
+    description: cachix, determinate or nix-quick-install
+    required: true
+runs:
+  using: composite
+  steps:
+    # Exactly one installer runs per call; all of them also handle act's
+    # root container without systemd.
+    #
+    # The installer the README recommends (single-user, no nixbld group,
+    # under act).
+    - name: Install Nix (cachix/install-nix-action)
+      if: inputs.installer == 'cachix'
+      uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+
+    # Installs Determinate Nix and trusts the runner user by default. Under
+    # act it detects $ACT and installs without an init system (no daemon).
+    - name: Install Nix (DeterminateSystems/nix-installer-action)
+      if: inputs.installer == 'determinate'
+      uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+    # Single-user install that enables nix-command in the user's
+    # ~/.config/nix/nix.conf: the action must keep that file in
+    # NIX_USER_CONF_FILES. nix_conf keeps the action's default and empties
+    # build-users-group: act runs the job as root, where Nix defaults it to
+    # nixbld, a group the container lacks (no-op for the GitHub runner
+    # user).
+    - name: Install Nix (nixbuild/nix-quick-install-action)
+      if: inputs.installer == 'nix-quick-install'
+      uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
+      with:
+        nix_conf: |
+          max-jobs = auto
+          build-users-group =
