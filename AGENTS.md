@@ -95,8 +95,9 @@ blocks the workflow.
   workflow moves the floating tags `vX` and `vX.Y` to the release commit.
 - `release-please-config.json` + `.release-please-manifest.json` —
   release-please configuration (`node` release type: bumps `package.json`,
-  writes `CHANGELOG.md`) and current version; never edit the manifest or
-  `CHANGELOG.md` by hand.
+  writes `CHANGELOG.md`; `extra-files` also bumps the full version in the README
+  usage example, inside the `x-release-please-start-version` block) and current
+  version; never edit the manifest or `CHANGELOG.md` by hand.
 - `packages.default` (flake) — the bundles built from `src/` in the Nix sandbox
   (`bun run build`), with dependencies from `bun.nix` (bun2nix hook, hoisted
   linker like a local `bun install`).

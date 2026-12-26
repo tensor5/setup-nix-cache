@@ -15,6 +15,8 @@ nix key generate-secret --key-name my-cache
 Then add the action after installing Nix and AWS credentials, and before
 building:
 
+<!-- x-release-please-start-version -->
+
 ```yaml
 jobs:
   build:
@@ -32,7 +34,7 @@ jobs:
 
       # From here on, Nix substitutes from the bucket and uploads every
       # path it builds.
-      - uses: tensor5/setup-nix-cache@v1
+      - uses: tensor5/setup-nix-cache@v0.1.0
         with:
           bucket: my-bucket
           region: eu-central-1
@@ -40,6 +42,8 @@ jobs:
 
       - run: nix build .#app
 ```
+
+<!-- x-release-please-end -->
 
 Pending uploads are drained by the action's post step at the end of the job.
 
